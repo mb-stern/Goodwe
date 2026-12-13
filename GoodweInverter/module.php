@@ -80,6 +80,18 @@ class GoodWeInverter extends IPSModuleStrict
         $this->SetTimerInterval('TimerWR', 0);
 
         $this->CreateProfile();
+
+        // Nur frühere Standardnamen aktualisieren. Eigene Namen bleiben erhalten.
+        foreach ([
+            'RatedPower' => ['WR – Nennleistung', 'WR - Leistungsbegrenzung'],
+            'ActivePowerSettingFlag' => ['WR – Wirkleistungsbegrenzung gesetzt', 'WR - Leistungsbegrenzung aktiv'],
+            'MaxGenerationPower' => ['WR – Maximale Erzeugungsleistung (W)', 'WR - Leistungsbegrenzung Sollwert'],
+        ] as $ident => [$oldName, $newName]) {
+            $id = @$this->GetIDForIdent($ident);
+            if ($id !== false && IPS_GetName($id) === $oldName) {
+                IPS_SetName($id, $newName);
+            }
+        }
         $registerCurrentIdents = [];
         $selectedMap = $this->GetSelectedRegisterMap();
 
@@ -333,13 +345,13 @@ class GoodWeInverter extends IPSModuleStrict
     {
         [$rated, $raw, $active] = $state;
         if (@$this->GetIDForIdent('RatedPower') === false) {
-            $this->RegisterVariableInteger('RatedPower', 'WR – Nennleistung', 'Goodwe.Watt', 470);
+            $this->RegisterVariableInteger('RatedPower', 'WR - Leistungsbegrenzung', 'Goodwe.Watt', 470);
         }
         if (@$this->GetIDForIdent('ActivePowerSettingFlag') === false) {
-            $this->RegisterVariableBoolean('ActivePowerSettingFlag', 'WR – Wirkleistungsbegrenzung gesetzt', '~Switch', 471);
+            $this->RegisterVariableBoolean('ActivePowerSettingFlag', 'WR - Leistungsbegrenzung aktiv', '~Switch', 471);
         }
         if (@$this->GetIDForIdent('MaxGenerationPower') === false) {
-            $this->RegisterVariableInteger('MaxGenerationPower', 'WR – Maximale Erzeugungsleistung (W)', 'Goodwe.GenerationLimit10k', 472);
+            $this->RegisterVariableInteger('MaxGenerationPower', 'WR - Leistungsbegrenzung Sollwert', 'Goodwe.GenerationLimit10k', 472);
         }
         $this->SetValueIfChanged('RatedPower', $rated);
         $this->SetValueIfChanged('ActivePowerSettingFlag', $active);

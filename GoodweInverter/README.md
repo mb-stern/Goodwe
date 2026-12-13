@@ -174,11 +174,11 @@ Für den normalen Betrieb des EMS sollte der passende automatische Betriebsmodus
 
 Nach erfolgreicher Abfrage von Modell, Nennleistung (10.000 W), Sollwert und Status legt das Modul unabhängig von der Registerauswahl drei Variablen an. Bei deaktiviertem Abfrageintervall einmal **Werte lesen** wählen.
 
-| Ident | Bedeutung | Zugriff |
-| --- | --- | --- |
-| `RatedPower` | Nennleistung in Watt aus Register 35001 | Lesen |
-| `ActivePowerSettingFlag` | Register 35258, Bit 12 meldet eine gesetzte Begrenzung | Lesen |
-| `MaxGenerationPower` | WR – Maximale Erzeugungsleistung (W) aus Register 45484 | Lesen und Stellen |
+| Variable | Ident | Bedeutung | Zugriff |
+| --- | --- | --- | --- |
+| WR - Leistungsbegrenzung | `RatedPower` | Nennleistung in Watt aus Register 35001 | Lesen |
+| WR - Leistungsbegrenzung aktiv | `ActivePowerSettingFlag` | Register 35258, Bit 12 meldet eine gesetzte Begrenzung | Lesen |
+| WR - Leistungsbegrenzung Sollwert | `MaxGenerationPower` | Leistungsgrenze in Watt aus Register 45484 | Lesen und Stellen |
 
 Die Watt-Variable zeigt die eingestellte Grenze. Sie kann später im Energie Manager unter **Energieproduktion → Variable für Einschränkung (§9)** zugeordnet werden. Das Modul stellt diese Verbindung nicht automatisch her.
 
