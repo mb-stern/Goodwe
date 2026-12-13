@@ -27,12 +27,8 @@ class GoodWeInverter extends IPSModuleStrict
         return '{"type": "connect", "moduleIDs": ["{A5F663AB-C400-4FE5-B207-4D67CC030564}"]}';
     }
 
-    public function ApplyChanges(): void
+    private function GetSelectedRegisterMap(): array
     {
-        parent::ApplyChanges();
-
-        $this->SetTimerInterval('TimerWR', 0);
-
         $rawSelected = json_decode($this->ReadPropertyString("SelectedRegisters"), true);
         if (!is_array($rawSelected)) {
             $rawSelected = [];
@@ -67,54 +63,25 @@ class GoodWeInverter extends IPSModuleStrict
             $selectedMap[$addr] = (bool)($r['selected'] ?? false);
         }
 
-        $normalized = [];
-        foreach ($this->GetRegisters() as $r) {
-            $addr = (string)$r['address'];
-
-            $normalized[] = [
-                'addr'     => $addr,
-                'selected' => $selectedMap[$addr] ?? false
-            ];
-        }
-
-        $currentJson    = json_encode($rawSelected);
-        $normalizedJson = json_encode($normalized);
-
-        if ($currentJson !== $normalizedJson) {
-            IPS_SetProperty($this->InstanceID, "SelectedRegisters", $normalizedJson);
-
-            IPS_ApplyChanges($this->InstanceID);
-            return;
-        }
-
-        $this->CreateProfile();
-
-        // Aktuell ausgewählte Register erneut einlesen.
-        $selectedRegisters = json_decode(
-            $this->ReadPropertyString("SelectedRegisters"),
-            true
-        );
-
-        $registerCurrentIdents = [];
-        $selectedMap = [];
-
-        if (is_array($selectedRegisters)) {
-            foreach ($selectedRegisters as $r) {
-                if (!is_array($r)) {
-                    continue;
-                }
-
-                $addr = isset($r['addr']) ? (string)$r['addr'] : null;
-
-                if ($addr === null || $addr === '') {
-                    continue;
-                }
-
-                if (!empty($r['selected'])) {
-                    $selectedMap[$addr] = true;
-                }
+        $enabled = [];
+        foreach ($this->GetRegisters() as $register) {
+            $address = (string)$register['address'];
+            if ($selectedMap[$address] ?? false) {
+                $enabled[$address] = true;
             }
         }
+        return $enabled;
+    }
+
+    public function ApplyChanges(): void
+    {
+        parent::ApplyChanges();
+
+        $this->SetTimerInterval('TimerWR', 0);
+
+        $this->CreateProfile();
+        $registerCurrentIdents = [];
+        $selectedMap = $this->GetSelectedRegisterMap();
 
         foreach ($this->GetRegisters() as $r) {
             $addrKey = (string)$r['address'];
@@ -425,18 +392,7 @@ class GoodWeInverter extends IPSModuleStrict
         $this->WriteAttributeInteger('LastPollStarted', time());
 
         try {
-            $selectedRegisters = json_decode($this->ReadPropertyString('SelectedRegisters'), true);
-            if (!is_array($selectedRegisters)) {
-                $this->SendDebug('FetchInverterData', 'SelectedRegisters ist keine gültige Liste', 0);
-                return;
-            }
-
-            $selectedMap = [];
-            foreach ($selectedRegisters as $r) {
-                if (is_array($r) && !empty($r['selected']) && isset($r['addr'])) {
-                    $selectedMap[(string)$r['addr']] = true;
-                }
-            }
+            $selectedMap = $this->GetSelectedRegisterMap();
             if ($selectedMap === []) {
                 $this->SendDebug('FetchInverterData', 'Keine Register ausgewählt.', 0);
                 return;
@@ -741,37 +697,7 @@ class GoodWeInverter extends IPSModuleStrict
     {
         $all = $this->GetRegisters();
 
-        $selected = json_decode($this->ReadPropertyString("SelectedRegisters"), true);
-        if (!is_array($selected)) {
-            $selected = [];
-        }
-
-        $selectedMap = [];
-        foreach ($selected as $sr) {
-            if (is_string($sr)) {
-                $tmp = json_decode($sr, true);
-                if (is_array($tmp)) {
-                    $sr = $tmp;
-                }
-            }
-
-            if (!is_array($sr)) {
-                continue;
-            }
-
-            $addr = null;
-            if (isset($sr['addr'])) {
-                $addr = (string)$sr['addr'];
-            } elseif (isset($sr['address'])) {
-                $addr = (string)$sr['address'];
-            }
-
-            if ($addr === null || $addr === '') {
-                continue;
-            }
-
-            $selectedMap[$addr] = (bool)($sr['selected'] ?? false);
-        }
+        $selectedMap = $this->GetSelectedRegisterMap();
 
         $values = array_map(function ($r) use ($selectedMap) {
             $addr = (string)$r['address'];

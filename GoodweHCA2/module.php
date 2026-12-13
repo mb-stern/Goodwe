@@ -33,13 +33,8 @@ class GoodWeHCA2 extends IPSModuleStrict
         return '{"type": "connect", "moduleIDs": ["{A5F663AB-C400-4FE5-B207-4D67CC030564}"]}';
     }
 
-    public function ApplyChanges(): void
+    private function GetSelectedRegisterMap(): array
     {
-        parent::ApplyChanges();
-
-        $this->SetTimerInterval('TimerWallbox', 0);
-        $this->CreateProfiles();
-
         $rawSelected = json_decode($this->ReadPropertyString('SelectedRegisters'), true);
         if (!is_array($rawSelected)) {
             $rawSelected = [];
@@ -66,28 +61,24 @@ class GoodWeHCA2 extends IPSModuleStrict
             $selectedMap[(string)$address] = (bool)($row['selected'] ?? false);
         }
 
-        $normalized = [];
+        $enabled = [];
         foreach ($this->GetRegisters() as $register) {
             $address = (string)$register['address'];
-            $normalized[] = [
-                'addr'     => $address,
-                'selected' => $selectedMap[$address] ?? true
-            ];
-        }
-
-        if (json_encode($rawSelected) !== json_encode($normalized)) {
-            IPS_SetProperty($this->InstanceID, 'SelectedRegisters', json_encode($normalized));
-            IPS_ApplyChanges($this->InstanceID);
-            return;
-        }
-
-        $selectedRegisters = [];
-        foreach ($normalized as $row) {
-            if (!empty($row['selected'])) {
-                $selectedRegisters[(string)$row['addr']] = true;
+            if ($selectedMap[$address] ?? true) {
+                $enabled[$address] = true;
             }
         }
+        return $enabled;
+    }
 
+    public function ApplyChanges(): void
+    {
+        parent::ApplyChanges();
+
+        $this->SetTimerInterval('TimerWallbox', 0);
+        $this->CreateProfiles();
+
+        $selectedRegisters = $this->GetSelectedRegisterMap();
         $activeIdents = [];
 
         foreach ($this->GetRegisters() as $register) {
@@ -360,20 +351,7 @@ class GoodWeHCA2 extends IPSModuleStrict
                 return;
             }
 
-            $selected = json_decode($this->ReadPropertyString('SelectedRegisters'), true);
-            $selectedMap = [];
-
-            if (is_array($selected)) {
-                foreach ($selected as $row) {
-                    if (
-                        is_array($row)
-                        && !empty($row['selected'])
-                        && isset($row['addr'])
-                    ) {
-                        $selectedMap[(string)$row['addr']] = true;
-                    }
-                }
-            }
+        $selectedMap = $this->GetSelectedRegisterMap();
 
             $registers = [];
             foreach ($this->GetRegisters() as $register) {
@@ -839,26 +817,7 @@ class GoodWeHCA2 extends IPSModuleStrict
 
     public function GetConfigurationForm(): string
     {
-        $selected = json_decode(
-            $this->ReadPropertyString('SelectedRegisters'),
-            true
-        );
-
-        if (!is_array($selected)) {
-            $selected = [];
-        }
-
-        $selectedMap = [];
-        foreach ($selected as $row) {
-            if (!is_array($row)) {
-                continue;
-            }
-
-            $address = $row['addr'] ?? $row['address'] ?? null;
-            if ($address !== null) {
-                $selectedMap[(string)$address] = (bool)($row['selected'] ?? false);
-            }
-        }
+        $selectedMap = $this->GetSelectedRegisterMap();
 
         $values = [];
         foreach ($this->GetRegisters() as $register) {
@@ -866,7 +825,7 @@ class GoodWeHCA2 extends IPSModuleStrict
 
             $values[] = [
                 'addr'            => $address,
-                'selected'        => $selectedMap[$address] ?? true,
+                'selected'        => isset($selectedMap[$address]),
                 'address_display' => $address,
                 'name'            => $register['name']
             ];
