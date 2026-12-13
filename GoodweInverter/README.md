@@ -170,6 +170,24 @@ Je nach unterstütztem Register können zusätzlich Einstellungen des Wechselric
 
 Für den normalen Betrieb des EMS sollte der passende automatische Betriebsmodus bevorzugt werden.
 
+### AC-Wirkleistungsbegrenzung beim GW10KN-ET
+
+Nach erfolgreicher Abfrage von Modell, Nennleistung (10.000 W), Sollwert und Status legt das Modul unabhängig von der Registerauswahl drei Variablen an. Bei deaktiviertem Abfrageintervall einmal **Werte lesen** wählen.
+
+| Ident | Bedeutung | Zugriff |
+| --- | --- | --- |
+| `RatedPower` | Nennleistung in Watt aus Register 35001 | Lesen |
+| `ActivePowerSettingFlag` | Register 35258, Bit 12 meldet eine gesetzte Begrenzung | Lesen |
+| `MaxGenerationPower` | WR – Maximale Erzeugungsleistung (W) aus Register 45484 | Lesen und Stellen |
+
+Die Watt-Variable zeigt die eingestellte Grenze. Sie kann später im Energie Manager unter **Energieproduktion → Variable für Einschränkung (§9)** zugeordnet werden. Das Modul stellt diese Verbindung nicht automatisch her.
+
+Nur eine explizite Aktion über die Variable oder `RequestAction` ändert die Grenze. Der zulässige Bereich ist 0 bis 10.000 W. Das Modul rundet auf volle 10 W ab und rechnet in Promille um. 500 W entsprechen dem Rohwert 50, 10.000 W dem Rohwert 1000 (100 %). Bei identischem Rohwert entfällt der Schreibzugriff. Das Modul prüft den Wert durch Rücklesen. Bei fehlender Bestätigung den tatsächlichen Sollwert am Gerät prüfen.
+
+**Wichtig** Die Grenze betrifft auch die Batterieentladung. Der Einfluss auf das Laden aus PV ist noch offen. Die separate Netzeinspeisebegrenzung über 47509 und 47510 sowie die Batteriesteuerung bleiben unverändert. GoodWe kennzeichnet 45484 als dauerhaft gespeichert. Die Grenze kann nach dem Trennen der Steuerung bestehen bleiben. Vor dem Trennen gegebenenfalls den vorherigen Sollwert wiederherstellen. Die Eignung für häufig wechselnde Sollwerte ist noch ungeklärt.
+
+[GoodWe Modbus-Protokoll, Seite 104](https://de.goodwe.com/Ftp/EN/Downloads/GW_Third-Party-EMS-Protocol_MODBUS-EN.pdf#page=104)
+
 ## 7. Zusätzliche Berechnungen
 
 GoodWe stellt nicht für alle gewünschten Werte einen direkt nutzbaren Datenpunkt bereit.

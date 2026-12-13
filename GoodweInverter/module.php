@@ -310,8 +310,103 @@ class GoodWeInverter extends IPSModuleStrict
         );
     }
 
+    // Nur die am GW10KN-ET geprüfte Registerbelegung freigeben.
+    private function ReadGenerationLimit(): ?array
+    {
+        $model = $this->ReadRegisterBlock(35011, 5);
+        if ($model === null || rtrim(pack('n*', ...$model), " \0") !== 'GW10KN-ET') {
+            return null;
+        }
+        $rated = $this->ReadRegisterBlock(35001, 1)[0] ?? null;
+        if ($rated !== 10000) {
+            return null;
+        }
+        $raw = $this->ReadRegisterBlock(45484, 1)[0] ?? null;
+        $status = $this->ReadRegisterBlock(35258, 4);
+        if ($raw === null || $raw > 1100 || $status === null) {
+            return null;
+        }
+        return [$rated, $raw, ($status[3] & 0x1000) !== 0];
+    }
+
+    private function PublishGenerationLimit(array $state): void
+    {
+        [$rated, $raw, $active] = $state;
+        if (@$this->GetIDForIdent('RatedPower') === false) {
+            $this->RegisterVariableInteger('RatedPower', 'WR – Nennleistung', 'Goodwe.Watt', 470);
+        }
+        if (@$this->GetIDForIdent('ActivePowerSettingFlag') === false) {
+            $this->RegisterVariableBoolean('ActivePowerSettingFlag', 'WR – Wirkleistungsbegrenzung gesetzt', '~Switch', 471);
+        }
+        if (@$this->GetIDForIdent('MaxGenerationPower') === false) {
+            $this->RegisterVariableInteger('MaxGenerationPower', 'WR – Maximale Erzeugungsleistung (W)', 'Goodwe.GenerationLimit10k', 472);
+        }
+        $this->SetValueIfChanged('RatedPower', $rated);
+        $this->SetValueIfChanged('ActivePowerSettingFlag', $active);
+        $this->SetValueIfChanged('MaxGenerationPower', intdiv($raw * $rated, 1000));
+        $this->EnableAction('MaxGenerationPower');
+    }
+
+    private function PollGenerationLimit(): void
+    {
+        try {
+            $state = $this->ReadGenerationLimit();
+            if ($state !== null) {
+                $this->PublishGenerationLimit($state);
+                return;
+            }
+        } catch (Throwable $e) {
+            $this->SendDebug('MaxGenerationPower', $e->getMessage(), 0);
+        }
+        if (@$this->GetIDForIdent('MaxGenerationPower') !== false) {
+            $this->DisableAction('MaxGenerationPower');
+        }
+    }
+
+    private function SetGenerationLimit(mixed $watts): void
+    {
+        if ((!is_int($watts) && !is_float($watts)) || !is_finite($watts) || $watts < 0 || $watts > 10000) {
+            throw new InvalidArgumentException('Erwartet werden 0 bis 10000 Watt.');
+        }
+        $lock = 'GoodwePoll_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock, 5000)) {
+            throw new RuntimeException('Modbus-Abfrage läuft noch.');
+        }
+        try {
+            $state = $this->ReadGenerationLimit();
+            if ($state === null || @$this->GetIDForIdent('MaxGenerationPower') === false) {
+                throw new RuntimeException('Keine bestätigte Wirkleistungsregelung verfügbar.');
+            }
+            [$rated, $current] = $state;
+            $target = intdiv((int)$watts * 1000, $rated);
+            if ($target !== $current) {
+                // Flash Save: einmal senden, nur die Rücklesung wiederholen.
+                $this->WriteRegister(45484, $target, 16);
+                for ($attempt = 0; $attempt < 3; $attempt++) {
+                    IPS_Sleep(250);
+                    $state = $this->ReadGenerationLimit();
+                    if ($state !== null && $state[1] === $target) {
+                        break;
+                    }
+                }
+            }
+            if ($state !== null) {
+                $this->PublishGenerationLimit($state);
+            }
+            if ($state === null || $state[1] !== $target) {
+                throw new RuntimeException('Wirkleistungsgrenze nicht bestätigt. Register 45484 prüfen.');
+            }
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
     public function RequestAction(string $Ident, mixed $Value): void
     {
+        if ($Ident === 'MaxGenerationPower') {
+            $this->SetGenerationLimit($Value);
+            return;
+        }
         $this->SendDebug("RequestAction", "Aktion gestartet für Ident: $Ident, Wert: " . json_encode($Value), 0);
 
         if (strpos($Ident, 'Addr') !== 0) {
@@ -393,14 +488,14 @@ class GoodWeInverter extends IPSModuleStrict
 
         try {
             $selectedMap = $this->GetSelectedRegisterMap();
-            if ($selectedMap === []) {
-                $this->SendDebug('FetchInverterData', 'Keine Register ausgewählt.', 0);
-                return;
-            }
-
             $parentID = IPS_GetInstance($this->InstanceID)['ConnectionID'];
             if ($parentID === 0 || !IPS_InstanceExists($parentID) || IPS_GetInstance($parentID)['InstanceStatus'] !== IS_ACTIVE) {
                 $this->SendDebug('FetchInverterData', 'Keine aktive Parent-Instanz verbunden.', 0);
+                return;
+            }
+            $this->PollGenerationLimit();
+            if ($selectedMap === []) {
+                $this->SendDebug('FetchInverterData', 'Keine Register ausgewählt.', 0);
                 return;
             }
 
@@ -615,11 +710,11 @@ class GoodWeInverter extends IPSModuleStrict
         return null;
     }
 
-    private function WriteRegister(int $address, int $value): bool
+    private function WriteRegister(int $address, int $value, int $function = 6): bool
     {
         $data = [
             "DataID"   => "{E310B701-4AE7-458E-B618-EC13A1A6F6A8}",
-            "Function" => 6,
+            "Function" => $function,
             "Address"  => $address,
             "Quantity" => 1,
             "Data"     => bin2hex(pack("n", $value)),
@@ -946,6 +1041,11 @@ class GoodWeInverter extends IPSModuleStrict
             IPS_SetVariableProfileAssociation('Goodwe.Mode', '4', 'warten auf Laden',    '', -1);
             IPS_SetVariableProfileAssociation('Goodwe.Mode', '5', 'warten auf Entladen', '', -1);
             $this->SendDebug('CreateProfile', 'Profil erstellt: Goodwe.Mode', 0);
+        }
+        if (!IPS_VariableProfileExists('Goodwe.GenerationLimit10k')) {
+            IPS_CreateVariableProfile('Goodwe.GenerationLimit10k', VARIABLETYPE_INTEGER);
+            IPS_SetVariableProfileText('Goodwe.GenerationLimit10k', '', ' W');
+            IPS_SetVariableProfileValues('Goodwe.GenerationLimit10k', 0, 10000, 10);
         }
         if (!IPS_VariableProfileExists('Goodwe.Watt')) {
             IPS_CreateVariableProfile('Goodwe.Watt', VARIABLETYPE_INTEGER);
