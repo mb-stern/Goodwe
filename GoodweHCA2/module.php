@@ -150,14 +150,99 @@ class GoodWeHCA2 extends IPSModuleStrict
             }
         }
 
+        $this->ConfigureBooleanStatus($selectedRegisters);
+
         $this->SetTimerInterval(
             'TimerWallbox',
             max(1, $this->ReadPropertyInteger('PollInterval')) * 1000
         );
     }
 
+    private const BOOLEAN_STATUS = [
+        10060 => ['ChargingEnabled', 'WB - Ladefreigabe', 618, 2, [1, 2]],
+        10075 => ['VehicleConnected', 'WB - Fahrzeug verbunden', 619, 2, [0, 1, 2]],
+        10017 => ['ChargingActive', 'WB - Ladevorgang aktiv', 620, 3, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]
+    ];
+
+    private function ConfigureBooleanStatus(array $selected): void
+    {
+        foreach (self::BOOLEAN_STATUS as $address => [$ident, $name, $position]) {
+            if (!isset($selected[$address])) {
+                if (@$this->GetIDForIdent($ident) !== false) {
+                    $this->UnregisterVariable($ident);
+                }
+                continue;
+            }
+            $this->RegisterVariableBoolean($ident, $name, $address === 10060 ? '~Switch' : '', $position);
+            if ($address === 10060) {
+                $this->EnableAction($ident);
+            }
+        }
+    }
+
+    private function UpdateBooleanStatus(int $address, int $raw): void
+    {
+        if (!isset(self::BOOLEAN_STATUS[$address])) {
+            return;
+        }
+        [$ident, , , $on, $valid] = self::BOOLEAN_STATUS[$address];
+        $id = @$this->GetIDForIdent($ident);
+        if ($id !== false && in_array($raw, $valid, true) && GetValue($id) !== ($raw === $on)) {
+            $this->SetValue($ident, $raw === $on);
+        }
+    }
+
+    private function PublishControl(int $address, int $raw): void
+    {
+        $value = $raw;
+        if ($address === 10029) {
+            $value = (int)round($this->ApplySollleistungReadCorrection(
+                $raw * 100.0, $this->ReadPropertyFloat('SollleistungKorrekturProzent')
+            ));
+        }
+        $this->SetValueIfChanged('Addr' . $address, $value);
+        $this->UpdateBooleanStatus($address, $raw);
+    }
+
+    private function PowerLimits(?int $spec, ?int $type, ?int $switch): ?array
+    {
+        // 10059 beschreibt die Hardware, 10023 die automatische Umschaltung.
+        if ($spec === 0 && $type === 1) {
+            return [1400, 7000];
+        }
+        if (!in_array($spec, [1, 2], true) || $type !== 0 || !in_array($switch, [0, 1], true)) {
+            return null;
+        }
+        $max = min($this->GetWallboxMaxPower(), $spec === 1 ? 11000 : 22000);
+        return [$switch === 1 ? 1400 : 4200, $max];
+    }
+
     public function RequestAction(string $Ident, mixed $Value): void
     {
+        $lock = 'GoodWeHCA2Poll_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock, 5000)) {
+            throw new RuntimeException('Die Wallbox ist noch mit einer Abfrage beschäftigt.');
+        }
+        try {
+            $this->SetWallboxValue($Ident, $Value);
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+        $this->FetchWallboxData();
+    }
+
+    private function SetWallboxValue(string $Ident, mixed $Value): void
+    {
+        if ($Ident === 'ChargingEnabled') {
+            if (!is_bool($Value) || @$this->GetIDForIdent('ChargingEnabled') === false) {
+                throw new InvalidArgumentException('Ladefreigabe erfordert eine aktive Boolean-Variable.');
+            }
+            $Ident = 'Addr10060';
+            $Value = $Value ? 2 : 1;
+        }
+        if ((!is_int($Value) && !is_float($Value)) || !is_finite($Value)) {
+            throw new InvalidArgumentException('Ungültiger Zahlenwert für die Wallbox.');
+        }
         $this->SendDebug(
             'RequestAction',
             json_encode([
@@ -167,7 +252,7 @@ class GoodWeHCA2 extends IPSModuleStrict
             0
         );
 
-        if (strpos($Ident, 'Addr') !== 0) {
+        if (!preg_match('/^Addr[0-9]+$/D', $Ident)) {
             throw new Exception('Ungültiger Ident: ' . $Ident);
         }
 
@@ -244,6 +329,31 @@ class GoodWeHCA2 extends IPSModuleStrict
             throw new Exception("Wert für Register {$address} ist zu gross.");
         }
 
+        if ($address === 10029) {
+            $spec = $this->ReadRegisterBlock(10058, 2);
+            $switch = ($spec[1] ?? null) === 0 ? $this->ReadRegisterBlock(10023, 1) : null;
+            $limits = $this->PowerLimits($spec[0] ?? null, $spec[1] ?? null, $switch[0] ?? null);
+            if ($limits === null) {
+                throw new RuntimeException('Leistungsklasse oder Phasenbetrieb nicht bestätigt.');
+            }
+            [$min, $max] = $limits;
+            if ($rawValue * 100 < $min || $rawValue * 100 > $max || $valueToWrite > $max) {
+                throw new InvalidArgumentException("Zulässige Geräteleistung: {$min} bis {$max} W.");
+            }
+        }
+
+        // Flash-Parameter nur bei geänderten Rohwerten schreiben. Start/Stopp ist ein Befehl.
+        if (in_array($address, [10023, 10029, 10030, 10032], true)) {
+            $current = $this->ReadRegisterBlock($address, 1);
+            if ($current === null) {
+                throw new RuntimeException("Register {$address} konnte nicht vorab gelesen werden.");
+            }
+            if ($current[0] === $rawValue) {
+                $this->PublishControl($address, $rawValue);
+                return;
+            }
+        }
+
         // Schreiben auslösen. Die unmittelbare Modbus-Antwort allein wird
         // nicht als endgültiges Erfolgskriterium verwendet, da die HCA G2
         // den Wert übernehmen kann, obwohl Symcon keine verwertbare
@@ -296,7 +406,7 @@ class GoodWeHCA2 extends IPSModuleStrict
         }
 
         // Erst nach erfolgreicher Rücklese-Bestätigung die lokale Variable setzen.
-        $this->SetValueIfChanged($Ident, $Value);
+        $this->PublishControl($address, $rawValue);
 
         $this->SendDebug(
             'RequestAction',
@@ -313,8 +423,6 @@ class GoodWeHCA2 extends IPSModuleStrict
             0
         );
 
-        // Anschließend alle ausgewählten Werte aktualisieren.
-        $this->FetchWallboxData();
     }
 
     public function FetchWallboxData(): void
@@ -511,6 +619,7 @@ class GoodWeHCA2 extends IPSModuleStrict
                     $value = (int)round($scaledValue);
                 }
 
+                $this->UpdateBooleanStatus($address, $rawValue);
                 $this->SetValueIfChanged($ident, $value);
 
                 $decodedValues[$address] = [
@@ -537,6 +646,20 @@ class GoodWeHCA2 extends IPSModuleStrict
                     ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
                     0
                 );
+            }
+
+            $limits = $this->PowerLimits(
+                $rawRegisters[10058] ?? null,
+                $rawRegisters[10059] ?? null,
+                $rawRegisters[10023] ?? null
+            );
+            if ($limits !== null && isset($selectedMap[10029]) && $this->ReadPropertyFloat('SollleistungKorrekturProzent') == 0.0) {
+                [$min, $max] = $limits;
+                $profile = $this->GetSetPowerProfileName();
+                $info = IPS_GetVariableProfile($profile);
+                if ((int)$info['MinValue'] !== $min || (int)$info['MaxValue'] !== $max) {
+                    IPS_SetVariableProfileValues($profile, $min, $max, 100);
+                }
             }
 
             $durationMs = (int)round((microtime(true) - $startedAt) * 1000);

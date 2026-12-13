@@ -133,6 +133,20 @@ Aktuell stehen unter anderem folgende Datenpunkte zur Verfügung:
 
 Zusätzlich werden die schreibbaren Einstellungen ebenfalls als Variablen angelegt.
 
+### Boolean-Variablen für den Symcon Energie Manager
+
+Die zusätzlichen Variablen folgen der Auswahl ihres jeweiligen Quellregisters. Die bisherigen Integer-Variablen bleiben verfügbar.
+
+| Variable | Ident | Bedeutung |
+| --- | --- | --- |
+| WB - Ladefreigabe | `ChargingEnabled` | Schaltbar. Register 10060 mit 2 für Start und 1 für Stopp. |
+| WB - Fahrzeug verbunden | `VehicleConnected` | Nur bei vollständig verbundenem Fahrzeug (10075 = 2) wahr. |
+| WB - Ladevorgang aktiv | `ChargingActive` | Nur im Ladezustand (10017 = 3) wahr. |
+
+Eine Freigabe allein belegt keinen laufenden Ladevorgang. Bei unbekannten Statuscodes bleibt der letzte gültige Boolean-Wert stehen. Für die Diagnose auch den ursprünglichen Status prüfen.
+
+Im [Symcon Energie Manager](https://www.symcon.de/de/service/dokumentation/modulreferenz/energie/energie-manager/) bei benutzerdefinierter Wallbox **WB - Sollleistung** als Gesamtleistung in Watt, **WB - Ladefreigabe** als An/Aus und **WB - Ladeleistung** als aktuellen Verbrauch wählen. Zum Stoppen die Freigabe ausschalten. Register 10029 akzeptiert keine 0 W. Register 10023 erlaubt die automatische Umschaltung und wählt keine bestimmte Phase aus. Lademodus und Phasenautomatik werden vom Modul nicht selbstständig umgestellt.
+
 ## 7. Steuerung der Wallbox
 
 Folgende Funktionen können aktuell direkt über IP-Symcon gesteuert werden:
@@ -149,7 +163,19 @@ Aktiviert bzw. deaktiviert die automatische Phasenumschaltung der Wallbox.
 
 Legt die gewünschte Ladeleistung fest.
 
-Der zulässige Maximalwert wird automatisch an das in der Konfiguration ausgewählte Wallbox-Modell angepasst.
+Die Modellauswahl begrenzt die Leistung nach oben. Vor dem Stellen prüft das Modul zusätzlich die gemeldete Leistungsklasse (10058) und Bauart (10059). Die kleinere Obergrenze gilt. Bei fehlenden oder widersprüchlichen Geräteangaben wird kein neuer Leistungssollwert geschrieben.
+
+Das Modul verwendet in Anlehnung an die [GoodWe-Anleitung zur HCA G2](https://pt-test.goodwe.com/Ftp/EN/Downloads/User%20Manual/GW_HCA-G2_User%20Manual-EN.pdf#page=21) folgende konservative Grenzen in Schritten von 100 W.
+
+| Gemeldete Hardware | Automatische Umschaltung (10023) | Untergrenze | Geräteobergrenze |
+| --- | --- | --- | --- |
+| 7 kW, einphasig | ohne Bedeutung | 1.400 W | 7.000 W |
+| 11 oder 22 kW, dreiphasig | aus | 4.200 W | 11.000 oder 22.000 W |
+| 11 oder 22 kW, dreiphasig | ein | 1.400 W | 11.000 oder 22.000 W |
+
+Die Hardwareausführung zeigt nicht, wie viele Phasen das Fahrzeug tatsächlich nutzt. Werte unter 4.200 W garantieren keine Umschaltung. Ob sie im jeweiligen Lademodus wirksam sind, muss am Gerät geprüft werden. Bei dreiphasiger Hardware muss die Einstellung von 10023 lesbar sein.
+
+Für eine automatische Anpassung des Sollwertprofils die Register 10029, 10058, 10059 und bei dreiphasigen Modellen 10023 auswählen. Bei aktiver Sollwertkorrektur bleibt das Profil modellbezogen. Die Prüfung beim Schreiben bezieht sich auf den korrigierten und gerundeten Gerätewert.
 
 ### Batterie-Entladegrenze
 
@@ -175,7 +201,7 @@ Ermöglicht das Starten bzw. Stoppen des Ladevorgangs über die Wallbox.
 
 ### Sicherheit beim Schreiben
 
-Beim Ändern eines Wallbox-Wertes wird der neue Wert zunächst per Modbus geschrieben.
+Vor dem Schreiben von 10023, 10029, 10030 und 10032 prüft das Modul den aktuellen Rohwert. Bei gleichem Wert entfällt der Schreibzugriff. Ist der aktuelle Wert nicht lesbar, wird die Änderung abgebrochen. Start und Stopp (10060) bleiben einzelne, ausdrückliche Befehle ohne automatischen Neustart.
 
 Anschließend liest das Modul das betreffende Register erneut aus. Erst wenn der geschriebene Wert durch das Rücklesen bestätigt werden konnte, wird die Änderung als erfolgreich übernommen.
 
