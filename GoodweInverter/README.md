@@ -86,6 +86,25 @@ Nur ausgewählte Register werden regelmäßig abgefragt und als Variablen angele
 
 Wird ein Register wieder abgewählt, entfernt das Modul die dazugehörige Variable automatisch.
 
+### Diagnose – Flash-Speicher
+
+Am Ende der Registerauswahl stehen vier optionale Schreibzähler. Sie sind bei neuen und bestehenden Instanzen standardmässig abgewählt.
+
+| Register | Ident | Variable |
+| --- | --- | --- |
+| 36901 | `FlashPgmWriteCount` | Flash – Schreibvorgänge Programm |
+| 36904 | `FlashSysWriteCount` | Flash – Schreibvorgänge System |
+| 36907 | `FlashBatWriteCount` | Flash – Schreibvorgänge Batterie |
+| 36910 | `FlashEepromWriteCount` | Flash – Schreibvorgänge EEPROM |
+
+Sobald mindestens ein Zähler ausgewählt ist, liest das Modul im normalen Abfrageintervall den Block 36900–36911 mit FC03. Jeder Zähler belegt zwei Register (U32, höherwertiges Wort zuerst, Faktor 1). Nur die ausgewählten Zähler erscheinen als ganzzahlige, schreibgeschützte Variablen. Die Archivierung wird nicht automatisch aktiviert.
+
+Der Block wurde am GW10KN-ET ausgelesen. Bei einem Lesefehler aktualisiert das Modul die anderen Messwerte weiter. Die Zähler behalten den zuletzt gelesenen Wert. Ein anfänglicher Wert von 0 belegt bei fehlender Antwort keinen erfolgreichen Abruf. Details stehen im Debug der Instanz.
+
+Für Vergleiche vor und nach Änderungen an Register 45484 die Zählerstände mit Zeitstempel festhalten. Welcher Zähler welche Speicheroperation erfasst, ist ungeklärt. Ein Anstieg allein belegt keinen ursächlichen Zusammenhang mit der Wirkleistungsbegrenzung.
+
+[GoodWe Modbus Protocol Hybrid ET/EH/BH/BT V1.7, Kapitel 4.4, Seite 10](https://forum.iobroker.net/assets/uploads/files/1666335250193-goodwe_modbus_protocol_hybrid_et_eh_bh_bt__arm205-hv__v1.7-_-read-only_20200226-1.pdf#page=10)
+
 ### Abfrageintervall
 
 Das Abfrageintervall bestimmt, wie häufig die ausgewählten Register gelesen werden.

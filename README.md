@@ -4,9 +4,10 @@ Dieses Repository stellt Module zur Einbindung von **GoodWe-Wechselrichtern, Bat
 
 Folgende Instanzen sind enthalten:
 
-* **[GoodWe Inverter](GoodWeInverter)**
+* **[GoodWe Inverter](GoodweInverter)**
   Abfrage und Steuerung eines kompatiblen GoodWe-Wechselrichters über Modbus.
   Eine am Wechselrichter angeschlossene Batterie wird ebenfalls über diese Instanz eingebunden.
+  Unter [Diagnose – Flash-Speicher](GoodweInverter/README.md#diagnose--flash-speicher) lassen sich vier schreibgeschützte Flash-Zähler einzeln auswählen.
 
 * **[GoodWe HCA2](GoodWeHCA2)**
   Abfrage und Steuerung einer kompatiblen GoodWe HCA G2 Wallbox direkt über Modbus.
@@ -21,7 +22,7 @@ Andere GoodWe-Wechselrichter, insbesondere Geräte der Serien **ET, EH, BH und B
 
 Weitere Informationen:
 
-**[Dokumentation GoodWe Inverter](GoodWeInverter)**
+**[Dokumentation GoodWe Inverter](GoodweInverter)**
 
 ### GoodWe Batterie
 
@@ -33,7 +34,7 @@ Die Batterie ist Bestandteil der **GoodWe-Inverter-Instanz** und benötigt keine
 
 Weitere Informationen:
 
-**[Dokumentation GoodWe Inverter](GoodWeInverter)**
+**[Dokumentation GoodWe Inverter](GoodweInverter)**
 
 ### GoodWe Wallbox
 

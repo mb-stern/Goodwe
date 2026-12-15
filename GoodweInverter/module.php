@@ -2,6 +2,16 @@
 
 class GoodWeInverter extends IPSModuleStrict
 {
+    // GoodWe Hybrid V1.7, Kap. 4.4: je ein Versionswort vor jedem U32-Zähler.
+    private const FLASH_COUNTERS = [
+        36901 => ['FlashPgmWriteCount', 'Flash – Schreibvorgänge Programm'],
+        36904 => ['FlashSysWriteCount', 'Flash – Schreibvorgänge System'],
+        36907 => ['FlashBatWriteCount', 'Flash – Schreibvorgänge Batterie'],
+        36910 => ['FlashEepromWriteCount', 'Flash – Schreibvorgänge EEPROM']
+    ];
+    private const FLASH_START = 36900;
+    private const FLASH_WORDS = 12;
+
     public function Create(): void
     {
         parent::Create();
@@ -97,7 +107,7 @@ class GoodWeInverter extends IPSModuleStrict
 
         foreach ($this->GetRegisters() as $r) {
             $addrKey = (string)$r['address'];
-            $ident   = 'Addr' . $addrKey;
+            $ident   = $r['ident'] ?? ('Addr' . $addrKey);
 
             // Position bestehender Variablen bei jedem ApplyChanges aktualisieren.
             if (isset($r['pos'])) {
@@ -212,6 +222,12 @@ class GoodWeInverter extends IPSModuleStrict
 
             if (@$this->GetIDForIdent($writeIdent)) {
                 $this->EnableAction($writeIdent);
+            }
+        }
+
+        foreach (self::FLASH_COUNTERS as $address => [$ident]) {
+            if (!isset($selectedMap[$address]) && @$this->GetIDForIdent($ident) !== false) {
+                $this->UnregisterVariable($ident);
             }
         }
 
@@ -546,7 +562,15 @@ class GoodWeInverter extends IPSModuleStrict
                     break;
                 }
 
-                $response = $this->ReadRegisterBlock($block['start'], $block['count']);
+                try {
+                    $response = $this->ReadRegisterBlock($block['start'], $block['count']);
+                } catch (Throwable $e) {
+                    if ($block['start'] !== self::FLASH_START) {
+                        throw $e;
+                    }
+                    $this->SendDebug('Flash', 'Diagnoseblock nicht verfügbar: ' . $e->getMessage(), 0);
+                    continue;
+                }
                 if ($response === null) {
                     $this->SendDebug('FetchInverterData', "Block {$block['start']}–" . ($block['start'] + $block['count'] - 1) . ' konnte nicht gelesen werden.', 0);
                     continue;
@@ -567,7 +591,7 @@ class GoodWeInverter extends IPSModuleStrict
                 }
 
                 $scaledValue = $rawValue * (float)$register['scale'];
-                $ident = 'Addr' . $address;
+                $ident = $register['ident'] ?? ('Addr' . $address);
                 $varID = @$this->GetIDForIdent($ident);
                 if ($varID === false) {
                     continue;
@@ -627,7 +651,12 @@ class GoodWeInverter extends IPSModuleStrict
     private function BuildReadBlocks(array $registers, int $maxGap = 4, int $maxCount = 100): array
     {
         $ranges = [];
+        $readFlash = false;
         foreach ($registers as $register) {
+            if (isset(self::FLASH_COUNTERS[$register['address']])) {
+                $readFlash = true;
+                continue;
+            }
             $start = (int)$register['address'];
             $length = in_array($register['type'], ['U32', 'S32'], true) ? 2 : 1;
             $ranges[] = ['start' => $start, 'end' => $start + $length - 1];
@@ -649,6 +678,11 @@ class GoodWeInverter extends IPSModuleStrict
             } else {
                 $blocks[] = $range;
             }
+        }
+
+        // Optionalen Diagnoseblock getrennt und zuletzt lesen.
+        if ($readFlash) {
+            $blocks[] = ['start' => self::FLASH_START, 'end' => self::FLASH_START + self::FLASH_WORDS - 1];
         }
 
         return array_map(fn($b) => ['start' => $b['start'], 'count' => $b['end'] - $b['start'] + 1], $blocks);
@@ -812,7 +846,9 @@ class GoodWeInverter extends IPSModuleStrict
                 "addr"            => $addr,
                 "selected"        => $selectedMap[$addr] ?? false,
                 "address_display" => $addr,
-                "name"            => $r['name'],
+                "name"            => isset(self::FLASH_COUNTERS[$addr])
+                    ? 'Diagnose – Flash-Speicher / ' . $r['name']
+                    : $r['name'],
             ];
         }, $all);
 
@@ -1260,6 +1296,13 @@ class GoodWeInverter extends IPSModuleStrict
             ["address" => 45252, "name" => "Backup - Aktiv",                    "type" => "U16", "unit" => "bool",      "scale" => 1, "pos" => 513, "writable" => true, "rawMin" => 0, "rawMax" => 1], // GEÄNDERT: GoodWe ARM: BackUp Enable ist RW U16, Bereich 0..1.
 
         ];
+
+        foreach (self::FLASH_COUNTERS as $address => [$ident, $name]) {
+            $registers[] = [
+                'address' => $address, 'ident' => $ident, 'name' => $name,
+                'type' => 'U32', 'unit' => 'raw', 'scale' => 1, 'pos' => 600 + ($address - self::FLASH_START)
+            ];
+        }
 
         return $registers;
     }
