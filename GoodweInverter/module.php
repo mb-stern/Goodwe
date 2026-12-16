@@ -2,6 +2,16 @@
 
 class GoodWeInverter extends IPSModuleStrict
 {
+    // GoodWe Hybrid V1.7, Kap. 4.4: je ein Versionswort vor jedem U32-Zähler.
+    private const FLASH_COUNTERS = [
+        36901 => ['FlashPgmWriteCount', 'Flash – Schreibvorgänge Programm'],
+        36904 => ['FlashSysWriteCount', 'Flash – Schreibvorgänge System'],
+        36907 => ['FlashBatWriteCount', 'Flash – Schreibvorgänge Batterie'],
+        36910 => ['FlashEepromWriteCount', 'Flash – Schreibvorgänge EEPROM']
+    ];
+    private const FLASH_START = 36900;
+    private const FLASH_WORDS = 12;
+
     public function Create(): void
     {
         parent::Create();
@@ -27,12 +37,8 @@ class GoodWeInverter extends IPSModuleStrict
         return '{"type": "connect", "moduleIDs": ["{A5F663AB-C400-4FE5-B207-4D67CC030564}"]}';
     }
 
-    public function ApplyChanges(): void
+    private function GetSelectedRegisterMap(): array
     {
-        parent::ApplyChanges();
-
-        $this->SetTimerInterval('TimerWR', 0);
-
         $rawSelected = json_decode($this->ReadPropertyString("SelectedRegisters"), true);
         if (!is_array($rawSelected)) {
             $rawSelected = [];
@@ -67,58 +73,41 @@ class GoodWeInverter extends IPSModuleStrict
             $selectedMap[$addr] = (bool)($r['selected'] ?? false);
         }
 
-        $normalized = [];
-        foreach ($this->GetRegisters() as $r) {
-            $addr = (string)$r['address'];
-
-            $normalized[] = [
-                'addr'     => $addr,
-                'selected' => $selectedMap[$addr] ?? false
-            ];
+        $enabled = [];
+        foreach ($this->GetRegisters() as $register) {
+            $address = (string)$register['address'];
+            if ($selectedMap[$address] ?? false) {
+                $enabled[$address] = true;
+            }
         }
+        return $enabled;
+    }
 
-        $currentJson    = json_encode($rawSelected);
-        $normalizedJson = json_encode($normalized);
+    public function ApplyChanges(): void
+    {
+        parent::ApplyChanges();
 
-        if ($currentJson !== $normalizedJson) {
-            IPS_SetProperty($this->InstanceID, "SelectedRegisters", $normalizedJson);
-
-            IPS_ApplyChanges($this->InstanceID);
-            return;
-        }
+        $this->SetTimerInterval('TimerWR', 0);
 
         $this->CreateProfile();
 
-        // Aktuell ausgewählte Register erneut einlesen.
-        $selectedRegisters = json_decode(
-            $this->ReadPropertyString("SelectedRegisters"),
-            true
-        );
-
-        $registerCurrentIdents = [];
-        $selectedMap = [];
-
-        if (is_array($selectedRegisters)) {
-            foreach ($selectedRegisters as $r) {
-                if (!is_array($r)) {
-                    continue;
-                }
-
-                $addr = isset($r['addr']) ? (string)$r['addr'] : null;
-
-                if ($addr === null || $addr === '') {
-                    continue;
-                }
-
-                if (!empty($r['selected'])) {
-                    $selectedMap[$addr] = true;
-                }
+        // Nur frühere Standardnamen aktualisieren. Eigene Namen bleiben erhalten.
+        foreach ([
+            'RatedPower' => ['WR – Nennleistung', 'WR - Leistungsbegrenzung'],
+            'ActivePowerSettingFlag' => ['WR – Wirkleistungsbegrenzung gesetzt', 'WR - Leistungsbegrenzung aktiv'],
+            'MaxGenerationPower' => ['WR – Maximale Erzeugungsleistung (W)', 'WR - Leistungsbegrenzung Sollwert'],
+        ] as $ident => [$oldName, $newName]) {
+            $id = @$this->GetIDForIdent($ident);
+            if ($id !== false && IPS_GetName($id) === $oldName) {
+                IPS_SetName($id, $newName);
             }
         }
+        $registerCurrentIdents = [];
+        $selectedMap = $this->GetSelectedRegisterMap();
 
         foreach ($this->GetRegisters() as $r) {
             $addrKey = (string)$r['address'];
-            $ident   = 'Addr' . $addrKey;
+            $ident   = $r['ident'] ?? ('Addr' . $addrKey);
 
             // Position bestehender Variablen bei jedem ApplyChanges aktualisieren.
             if (isset($r['pos'])) {
@@ -236,6 +225,12 @@ class GoodWeInverter extends IPSModuleStrict
             }
         }
 
+        foreach (self::FLASH_COUNTERS as $address => [$ident]) {
+            if (!isset($selectedMap[$address]) && @$this->GetIDForIdent($ident) !== false) {
+                $this->UnregisterVariable($ident);
+            }
+        }
+
         // Nicht mehr ausgewählte Registervariablen entfernen.
         foreach (IPS_GetChildrenIDs($this->InstanceID) as $childID) {
             $obj = IPS_GetObject($childID);
@@ -343,8 +338,103 @@ class GoodWeInverter extends IPSModuleStrict
         );
     }
 
+    // Nur die am GW10KN-ET geprüfte Registerbelegung freigeben.
+    private function ReadGenerationLimit(): ?array
+    {
+        $model = $this->ReadRegisterBlock(35011, 5);
+        if ($model === null || rtrim(pack('n*', ...$model), " \0") !== 'GW10KN-ET') {
+            return null;
+        }
+        $rated = $this->ReadRegisterBlock(35001, 1)[0] ?? null;
+        if ($rated !== 10000) {
+            return null;
+        }
+        $raw = $this->ReadRegisterBlock(45484, 1)[0] ?? null;
+        $status = $this->ReadRegisterBlock(35258, 4);
+        if ($raw === null || $raw > 1100 || $status === null) {
+            return null;
+        }
+        return [$rated, $raw, ($status[3] & 0x1000) !== 0];
+    }
+
+    private function PublishGenerationLimit(array $state): void
+    {
+        [$rated, $raw, $active] = $state;
+        if (@$this->GetIDForIdent('RatedPower') === false) {
+            $this->RegisterVariableInteger('RatedPower', 'WR - Leistungsbegrenzung', 'Goodwe.Watt', 470);
+        }
+        if (@$this->GetIDForIdent('ActivePowerSettingFlag') === false) {
+            $this->RegisterVariableBoolean('ActivePowerSettingFlag', 'WR - Leistungsbegrenzung aktiv', '~Switch', 471);
+        }
+        if (@$this->GetIDForIdent('MaxGenerationPower') === false) {
+            $this->RegisterVariableInteger('MaxGenerationPower', 'WR - Leistungsbegrenzung Sollwert', 'Goodwe.GenerationLimit10k', 472);
+        }
+        $this->SetValueIfChanged('RatedPower', $rated);
+        $this->SetValueIfChanged('ActivePowerSettingFlag', $active);
+        $this->SetValueIfChanged('MaxGenerationPower', intdiv($raw * $rated, 1000));
+        $this->EnableAction('MaxGenerationPower');
+    }
+
+    private function PollGenerationLimit(): void
+    {
+        try {
+            $state = $this->ReadGenerationLimit();
+            if ($state !== null) {
+                $this->PublishGenerationLimit($state);
+                return;
+            }
+        } catch (Throwable $e) {
+            $this->SendDebug('MaxGenerationPower', $e->getMessage(), 0);
+        }
+        if (@$this->GetIDForIdent('MaxGenerationPower') !== false) {
+            $this->DisableAction('MaxGenerationPower');
+        }
+    }
+
+    private function SetGenerationLimit(mixed $watts): void
+    {
+        if ((!is_int($watts) && !is_float($watts)) || !is_finite($watts) || $watts < 0 || $watts > 10000) {
+            throw new InvalidArgumentException('Erwartet werden 0 bis 10000 Watt.');
+        }
+        $lock = 'GoodwePoll_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock, 5000)) {
+            throw new RuntimeException('Modbus-Abfrage läuft noch.');
+        }
+        try {
+            $state = $this->ReadGenerationLimit();
+            if ($state === null || @$this->GetIDForIdent('MaxGenerationPower') === false) {
+                throw new RuntimeException('Keine bestätigte Wirkleistungsregelung verfügbar.');
+            }
+            [$rated, $current] = $state;
+            $target = intdiv((int)$watts * 1000, $rated);
+            if ($target !== $current) {
+                // Flash Save: einmal senden, nur die Rücklesung wiederholen.
+                $this->WriteRegister(45484, $target, 16);
+                for ($attempt = 0; $attempt < 3; $attempt++) {
+                    IPS_Sleep(250);
+                    $state = $this->ReadGenerationLimit();
+                    if ($state !== null && $state[1] === $target) {
+                        break;
+                    }
+                }
+            }
+            if ($state !== null) {
+                $this->PublishGenerationLimit($state);
+            }
+            if ($state === null || $state[1] !== $target) {
+                throw new RuntimeException('Wirkleistungsgrenze nicht bestätigt. Register 45484 prüfen.');
+            }
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
     public function RequestAction(string $Ident, mixed $Value): void
     {
+        if ($Ident === 'MaxGenerationPower') {
+            $this->SetGenerationLimit($Value);
+            return;
+        }
         $this->SendDebug("RequestAction", "Aktion gestartet für Ident: $Ident, Wert: " . json_encode($Value), 0);
 
         if (strpos($Ident, 'Addr') !== 0) {
@@ -425,26 +515,15 @@ class GoodWeInverter extends IPSModuleStrict
         $this->WriteAttributeInteger('LastPollStarted', time());
 
         try {
-            $selectedRegisters = json_decode($this->ReadPropertyString('SelectedRegisters'), true);
-            if (!is_array($selectedRegisters)) {
-                $this->SendDebug('FetchInverterData', 'SelectedRegisters ist keine gültige Liste', 0);
-                return;
-            }
-
-            $selectedMap = [];
-            foreach ($selectedRegisters as $r) {
-                if (is_array($r) && !empty($r['selected']) && isset($r['addr'])) {
-                    $selectedMap[(string)$r['addr']] = true;
-                }
-            }
-            if ($selectedMap === []) {
-                $this->SendDebug('FetchInverterData', 'Keine Register ausgewählt.', 0);
-                return;
-            }
-
+            $selectedMap = $this->GetSelectedRegisterMap();
             $parentID = IPS_GetInstance($this->InstanceID)['ConnectionID'];
             if ($parentID === 0 || !IPS_InstanceExists($parentID) || IPS_GetInstance($parentID)['InstanceStatus'] !== IS_ACTIVE) {
                 $this->SendDebug('FetchInverterData', 'Keine aktive Parent-Instanz verbunden.', 0);
+                return;
+            }
+            $this->PollGenerationLimit();
+            if ($selectedMap === []) {
+                $this->SendDebug('FetchInverterData', 'Keine Register ausgewählt.', 0);
                 return;
             }
 
@@ -483,7 +562,15 @@ class GoodWeInverter extends IPSModuleStrict
                     break;
                 }
 
-                $response = $this->ReadRegisterBlock($block['start'], $block['count']);
+                try {
+                    $response = $this->ReadRegisterBlock($block['start'], $block['count']);
+                } catch (Throwable $e) {
+                    if ($block['start'] !== self::FLASH_START) {
+                        throw $e;
+                    }
+                    $this->SendDebug('Flash', 'Diagnoseblock nicht verfügbar: ' . $e->getMessage(), 0);
+                    continue;
+                }
                 if ($response === null) {
                     $this->SendDebug('FetchInverterData', "Block {$block['start']}–" . ($block['start'] + $block['count'] - 1) . ' konnte nicht gelesen werden.', 0);
                     continue;
@@ -504,7 +591,7 @@ class GoodWeInverter extends IPSModuleStrict
                 }
 
                 $scaledValue = $rawValue * (float)$register['scale'];
-                $ident = 'Addr' . $address;
+                $ident = $register['ident'] ?? ('Addr' . $address);
                 $varID = @$this->GetIDForIdent($ident);
                 if ($varID === false) {
                     continue;
@@ -564,7 +651,12 @@ class GoodWeInverter extends IPSModuleStrict
     private function BuildReadBlocks(array $registers, int $maxGap = 4, int $maxCount = 100): array
     {
         $ranges = [];
+        $readFlash = false;
         foreach ($registers as $register) {
+            if (isset(self::FLASH_COUNTERS[$register['address']])) {
+                $readFlash = true;
+                continue;
+            }
             $start = (int)$register['address'];
             $length = in_array($register['type'], ['U32', 'S32'], true) ? 2 : 1;
             $ranges[] = ['start' => $start, 'end' => $start + $length - 1];
@@ -586,6 +678,11 @@ class GoodWeInverter extends IPSModuleStrict
             } else {
                 $blocks[] = $range;
             }
+        }
+
+        // Optionalen Diagnoseblock getrennt und zuletzt lesen.
+        if ($readFlash) {
+            $blocks[] = ['start' => self::FLASH_START, 'end' => self::FLASH_START + self::FLASH_WORDS - 1];
         }
 
         return array_map(fn($b) => ['start' => $b['start'], 'count' => $b['end'] - $b['start'] + 1], $blocks);
@@ -659,11 +756,11 @@ class GoodWeInverter extends IPSModuleStrict
         return null;
     }
 
-    private function WriteRegister(int $address, int $value): bool
+    private function WriteRegister(int $address, int $value, int $function = 6): bool
     {
         $data = [
             "DataID"   => "{E310B701-4AE7-458E-B618-EC13A1A6F6A8}",
-            "Function" => 6,
+            "Function" => $function,
             "Address"  => $address,
             "Quantity" => 1,
             "Data"     => bin2hex(pack("n", $value)),
@@ -741,37 +838,7 @@ class GoodWeInverter extends IPSModuleStrict
     {
         $all = $this->GetRegisters();
 
-        $selected = json_decode($this->ReadPropertyString("SelectedRegisters"), true);
-        if (!is_array($selected)) {
-            $selected = [];
-        }
-
-        $selectedMap = [];
-        foreach ($selected as $sr) {
-            if (is_string($sr)) {
-                $tmp = json_decode($sr, true);
-                if (is_array($tmp)) {
-                    $sr = $tmp;
-                }
-            }
-
-            if (!is_array($sr)) {
-                continue;
-            }
-
-            $addr = null;
-            if (isset($sr['addr'])) {
-                $addr = (string)$sr['addr'];
-            } elseif (isset($sr['address'])) {
-                $addr = (string)$sr['address'];
-            }
-
-            if ($addr === null || $addr === '') {
-                continue;
-            }
-
-            $selectedMap[$addr] = (bool)($sr['selected'] ?? false);
-        }
+        $selectedMap = $this->GetSelectedRegisterMap();
 
         $values = array_map(function ($r) use ($selectedMap) {
             $addr = (string)$r['address'];
@@ -779,7 +846,9 @@ class GoodWeInverter extends IPSModuleStrict
                 "addr"            => $addr,
                 "selected"        => $selectedMap[$addr] ?? false,
                 "address_display" => $addr,
-                "name"            => $r['name'],
+                "name"            => isset(self::FLASH_COUNTERS[$addr])
+                    ? 'Diagnose – Flash-Speicher / ' . $r['name']
+                    : $r['name'],
             ];
         }, $all);
 
@@ -1021,6 +1090,11 @@ class GoodWeInverter extends IPSModuleStrict
             IPS_SetVariableProfileAssociation('Goodwe.Mode', '5', 'warten auf Entladen', '', -1);
             $this->SendDebug('CreateProfile', 'Profil erstellt: Goodwe.Mode', 0);
         }
+        if (!IPS_VariableProfileExists('Goodwe.GenerationLimit10k')) {
+            IPS_CreateVariableProfile('Goodwe.GenerationLimit10k', VARIABLETYPE_INTEGER);
+            IPS_SetVariableProfileText('Goodwe.GenerationLimit10k', '', ' W');
+            IPS_SetVariableProfileValues('Goodwe.GenerationLimit10k', 0, 10000, 10);
+        }
         if (!IPS_VariableProfileExists('Goodwe.Watt')) {
             IPS_CreateVariableProfile('Goodwe.Watt', VARIABLETYPE_INTEGER);
             IPS_SetVariableProfileText('Goodwe.Watt', '', ' W');
@@ -1222,6 +1296,13 @@ class GoodWeInverter extends IPSModuleStrict
             ["address" => 45252, "name" => "Backup - Aktiv",                    "type" => "U16", "unit" => "bool",      "scale" => 1, "pos" => 513, "writable" => true, "rawMin" => 0, "rawMax" => 1], // GEÄNDERT: GoodWe ARM: BackUp Enable ist RW U16, Bereich 0..1.
 
         ];
+
+        foreach (self::FLASH_COUNTERS as $address => [$ident, $name]) {
+            $registers[] = [
+                'address' => $address, 'ident' => $ident, 'name' => $name,
+                'type' => 'U32', 'unit' => 'raw', 'scale' => 1, 'pos' => 600 + ($address - self::FLASH_START)
+            ];
+        }
 
         return $registers;
     }

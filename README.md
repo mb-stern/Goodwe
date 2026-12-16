@@ -4,9 +4,10 @@ Dieses Repository stellt Module zur Einbindung von **GoodWe-Wechselrichtern, Bat
 
 Folgende Instanzen sind enthalten:
 
-* **[GoodWe Inverter](GoodWeInverter)**
+* **[GoodWe Inverter](GoodweInverter)**
   Abfrage und Steuerung eines kompatiblen GoodWe-Wechselrichters über Modbus.
   Eine am Wechselrichter angeschlossene Batterie wird ebenfalls über diese Instanz eingebunden.
+  Unter [Diagnose – Flash-Speicher](GoodweInverter/README.md#diagnose--flash-speicher) lassen sich vier schreibgeschützte Flash-Zähler einzeln auswählen.
 
 * **[GoodWe HCA2](GoodWeHCA2)**
   Abfrage und Steuerung einer kompatiblen GoodWe HCA G2 Wallbox direkt über Modbus.
@@ -21,7 +22,7 @@ Andere GoodWe-Wechselrichter, insbesondere Geräte der Serien **ET, EH, BH und B
 
 Weitere Informationen:
 
-**[Dokumentation GoodWe Inverter](GoodWeInverter)**
+**[Dokumentation GoodWe Inverter](GoodweInverter)**
 
 ### GoodWe Batterie
 
@@ -33,7 +34,7 @@ Die Batterie ist Bestandteil der **GoodWe-Inverter-Instanz** und benötigt keine
 
 Weitere Informationen:
 
-**[Dokumentation GoodWe Inverter](GoodWeInverter)**
+**[Dokumentation GoodWe Inverter](GoodweInverter)**
 
 ### GoodWe Wallbox
 
@@ -70,6 +71,12 @@ Nach der Installation stehen abhängig von der gewünschten Komponente folgende 
 Die weitere Einrichtung ist in der jeweiligen Instanz-Dokumentation beschrieben.
 
 ## Versionen
+
+### Version 2.16 (16.12.2026)
+
+* Fehler beim Anlegen von Wechselrichter- und HCA2-Instanzen behoben.
+* GW10KN-ET um eine einstellbare AC-Leistungsgrenze in Watt ergänzt. Vier Flash-Schreibzähler sind optional auswählbar.
+* HCA2 um Ladefreigabe, Fahrzeugverbindung und Ladestatus als Boolean-Variablen ergänzt. Die Sollwertprüfung berücksichtigt Leistungsklasse und Phasenumschaltung.
 
 ### Version 2.15 (07.09.2026)
 

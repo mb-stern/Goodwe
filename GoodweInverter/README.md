@@ -86,6 +86,25 @@ Nur ausgewählte Register werden regelmäßig abgefragt und als Variablen angele
 
 Wird ein Register wieder abgewählt, entfernt das Modul die dazugehörige Variable automatisch.
 
+### Diagnose – Flash-Speicher
+
+Am Ende der Registerauswahl stehen vier optionale Schreibzähler. Sie sind bei neuen und bestehenden Instanzen standardmässig abgewählt.
+
+| Register | Ident | Variable |
+| --- | --- | --- |
+| 36901 | `FlashPgmWriteCount` | Flash – Schreibvorgänge Programm |
+| 36904 | `FlashSysWriteCount` | Flash – Schreibvorgänge System |
+| 36907 | `FlashBatWriteCount` | Flash – Schreibvorgänge Batterie |
+| 36910 | `FlashEepromWriteCount` | Flash – Schreibvorgänge EEPROM |
+
+Sobald mindestens ein Zähler ausgewählt ist, liest das Modul im normalen Abfrageintervall den Block 36900–36911 mit FC03. Jeder Zähler belegt zwei Register (U32, höherwertiges Wort zuerst, Faktor 1). Nur die ausgewählten Zähler erscheinen als ganzzahlige, schreibgeschützte Variablen. Die Archivierung wird nicht automatisch aktiviert.
+
+Der Block wurde am GW10KN-ET ausgelesen. Bei einem Lesefehler aktualisiert das Modul die anderen Messwerte weiter. Die Zähler behalten den zuletzt gelesenen Wert. Ein anfänglicher Wert von 0 belegt bei fehlender Antwort keinen erfolgreichen Abruf. Details stehen im Debug der Instanz.
+
+Für Vergleiche vor und nach Änderungen an Register 45484 die Zählerstände mit Zeitstempel festhalten. Welcher Zähler welche Speicheroperation erfasst, ist ungeklärt. Ein Anstieg allein belegt keinen ursächlichen Zusammenhang mit der Wirkleistungsbegrenzung.
+
+[GoodWe Modbus Protocol Hybrid ET/EH/BH/BT V1.7, Kapitel 4.4, Seite 10](https://forum.iobroker.net/assets/uploads/files/1666335250193-goodwe_modbus_protocol_hybrid_et_eh_bh_bt__arm205-hv__v1.7-_-read-only_20200226-1.pdf#page=10)
+
 ### Abfrageintervall
 
 Das Abfrageintervall bestimmt, wie häufig die ausgewählten Register gelesen werden.
@@ -169,6 +188,24 @@ Je nach unterstütztem Register können zusätzlich Einstellungen des Wechselric
 **Achtung:** Schreibbare Register sollten nur verändert werden, wenn deren Funktion und Auswirkungen bekannt sind. Falsche Einstellungen können den Betrieb der Anlage beeinflussen.
 
 Für den normalen Betrieb des EMS sollte der passende automatische Betriebsmodus bevorzugt werden.
+
+### AC-Wirkleistungsbegrenzung beim GW10KN-ET
+
+Nach erfolgreicher Abfrage von Modell, Nennleistung (10.000 W), Sollwert und Status legt das Modul unabhängig von der Registerauswahl drei Variablen an. Bei deaktiviertem Abfrageintervall einmal **Werte lesen** wählen.
+
+| Variable | Ident | Bedeutung | Zugriff |
+| --- | --- | --- | --- |
+| WR - Leistungsbegrenzung | `RatedPower` | Nennleistung in Watt aus Register 35001 | Lesen |
+| WR - Leistungsbegrenzung aktiv | `ActivePowerSettingFlag` | Register 35258, Bit 12 meldet eine gesetzte Begrenzung | Lesen |
+| WR - Leistungsbegrenzung Sollwert | `MaxGenerationPower` | Leistungsgrenze in Watt aus Register 45484 | Lesen und Stellen |
+
+Die Watt-Variable zeigt die eingestellte Grenze. Sie kann später im Energie Manager unter **Energieproduktion → Variable für Einschränkung (§9)** zugeordnet werden. Das Modul stellt diese Verbindung nicht automatisch her.
+
+Nur eine explizite Aktion über die Variable oder `RequestAction` ändert die Grenze. Der zulässige Bereich ist 0 bis 10.000 W. Das Modul rundet auf volle 10 W ab und rechnet in Promille um. 500 W entsprechen dem Rohwert 50, 10.000 W dem Rohwert 1000 (100 %). Bei identischem Rohwert entfällt der Schreibzugriff. Das Modul prüft den Wert durch Rücklesen. Bei fehlender Bestätigung den tatsächlichen Sollwert am Gerät prüfen.
+
+**Wichtig** Die Grenze betrifft auch die Batterieentladung. Der Einfluss auf das Laden aus PV ist noch offen. Die separate Netzeinspeisebegrenzung über 47509 und 47510 sowie die Batteriesteuerung bleiben unverändert. GoodWe kennzeichnet 45484 als dauerhaft gespeichert. Die Grenze kann nach dem Trennen der Steuerung bestehen bleiben. Vor dem Trennen gegebenenfalls den vorherigen Sollwert wiederherstellen. Die Eignung für häufig wechselnde Sollwerte ist noch ungeklärt.
+
+[GoodWe Modbus-Protokoll, Seite 104](https://de.goodwe.com/Ftp/EN/Downloads/GW_Third-Party-EMS-Protocol_MODBUS-EN.pdf#page=104)
 
 ## 7. Zusätzliche Berechnungen
 
